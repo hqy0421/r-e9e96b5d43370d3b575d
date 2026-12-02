@@ -38,6 +38,20 @@ DIMENSIONS = {"c": "temperature_delta", "f": "temperature_delta", "pp": "percent
               "ratio": "relative_change", "percent": "relative_change"}
 FIELDS = ("population", "intervention", "comparator", "outcome", "method", "unit", "threshold")
 
+AMBIGUOUS_CALIBERS = ("pp", "percent")
+_DISAMBIGUATORS = ("百分点", "相对")
+_BARE_PERCENTAGE = re.compile(r"\d+(?:\.\d+)?\s*[%％]")
+
+
+def caliber_interpretations(text, scope):
+    """Offer the reasonable caliber readings of an unqualified percentage."""
+    if scope["unit"] not in AMBIGUOUS_CALIBERS:
+        return None
+    if any(token in text for token in _DISAMBIGUATORS) or not _BARE_PERCENTAGE.search(text):
+        return None
+    return [{"key": f"i{number}", "scope": {**scope, "unit": unit}}
+            for number, unit in enumerate(AMBIGUOUS_CALIBERS, 1)]
+
 
 def scope_from(data):
     scope = {}

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from claimtether.assessment import result
 from claimtether.discovery import discover
-from claimtether.manuscript import grounded_claims, scope_from
+from claimtether.manuscript import caliber_interpretations, grounded_claims, scope_from
 
 
 class Missing(LookupError):
@@ -94,15 +94,64 @@ class Workspace:
     def configure(self, key, claim_key, expected, data):
         doc, claim = self._claim_at(key, claim_key, expected)
         scope = scope_from(data)
-        if claim["scope"] != scope:
+        interpretations = caliber_interpretations(claim["text"], scope)
+        if interpretations is not None:
+            current = (claim.get("ambiguity") or {}).get("interpretations")
+            if current == interpretations and claim["scope"] is None:
+                return doc
+            claim["scope"] = None
+            claim["ambiguity"] = {"interpretations": interpretations}
+        else:
+            if claim["scope"] == scope and "ambiguity" not in claim:
+                return doc
             claim["scope"] = scope
-            claim.pop("run", None)
-            claim.pop("review_id", None)
-            return self._save(doc)
-        return doc
+            claim.pop("ambiguity", None)
+        for field in ("run", "review_id", "previews"):
+            claim.pop(field, None)
+        return self._save(doc)
+
+    def _interpretations(self, claim):
+        ambiguity = claim.get("ambiguity")
+        if ambiguity is None:
+            raise ValueError("no pending clarification for this claim")
+        return {item["key"]: item["scope"] for item in ambiguity["interpretations"]}
+
+    def preview(self, key, claim_key, expected, interpretation, pins):
+        doc, claim = self._claim_at(key, claim_key, expected)
+        options = self._interpretations(claim)
+        if interpretation not in options:
+            raise ValueError("unknown interpretation")
+        if not isinstance(pins, dict) or any(not isinstance(v, str) for v in pins.values()):
+            raise ValueError("pins must map study ids to edition ids")
+        scope = options[interpretation]
+        editions, observations, rejected = discover({**claim, "scope": scope}, self.corpus, pins, self.adapter)
+        run = result(scope, observations, rejected)
+        claim.setdefault("previews", {})[interpretation] = {
+            "id": uuid4().hex, "interpretation": interpretation, "editions": editions, **run}
+        return self._save(doc)
+
+    def clarify(self, key, claim_key, expected, data):
+        doc, claim = self._claim_at(key, claim_key, expected)
+        options = self._interpretations(claim)
+        interpretation = data.get("interpretation")
+        if interpretation not in options:
+            raise ValueError("unknown interpretation")
+        reason = data.get("reason")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 3000:
+            raise ValueError("enter a clarification reason up to 3000 characters")
+        scope = options[interpretation]
+        claim["scope"] = scope
+        claim.pop("ambiguity", None)
+        for field in ("run", "review_id", "previews"):
+            claim.pop(field, None)
+        claim.setdefault("clarifications", []).append(
+            {"interpretation": interpretation, "scope": scope, "reason": reason.strip()})
+        return self._save(doc)
 
     def check(self, key, claim_key, expected, pins):
         doc, claim = self._claim_at(key, claim_key, expected)
+        if "ambiguity" in claim:
+            raise ValueError("clarify the claim before checking evidence")
         if claim["scope"] is None:
             raise ValueError("configure claim scope first")
         if not isinstance(pins, dict) or any(not isinstance(v, str) for v in pins.values()):
@@ -115,6 +164,8 @@ class Workspace:
 
     def decide(self, key, claim_key, expected, data):
         doc, claim = self._claim_at(key, claim_key, expected)
+        if "ambiguity" in claim:
+            raise ValueError("clarify the claim before signing a review")
         run = claim.get("run")
         if run is None or data.get("run_id") != run["id"]:
             raise Conflict("review requires the current evidence run")

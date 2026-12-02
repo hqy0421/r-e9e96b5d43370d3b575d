@@ -65,13 +65,18 @@ def handler_for(workspace):
                 return
             elif len(parts) == 6 and parts[:2] == ["api", "manuscripts"] and parts[3] == "claims":
                 key, claim, action = parts[2], parts[4], parts[5]
-                if action in {"scope", "check", "review"}:
+                if action in {"scope", "check", "review", "preview", "clarify"}:
                     body = self.read_body()
                     expected = body.get("revision")
                     if action == "scope":
                         result = workspace.configure(key, claim, expected, body)
                     elif action == "check":
                         result = workspace.check(key, claim, expected, body.get("pins", {}))
+                    elif action == "preview":
+                        result = workspace.preview(key, claim, expected,
+                                                   body.get("interpretation"), body.get("pins", {}))
+                    elif action == "clarify":
+                        result = workspace.clarify(key, claim, expected, body)
                     else:
                         result = workspace.decide(key, claim, expected, body)
                     self.json_response(200, result)

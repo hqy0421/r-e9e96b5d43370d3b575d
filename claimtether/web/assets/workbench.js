@@ -22,6 +22,8 @@ const scopeFields = {
 let manuscript = null;
 let editions = {};
 
+const unitLabel = (unit) => scopeFields.unit[2][unit] ?? unit;
+
 function node(tag, text) {
     const el = document.createElement(tag);
     if (text !== undefined) el.textContent = text;
@@ -156,12 +158,81 @@ function reviewForm(claim) {
     return form;
 }
 
+function candidateRow(candidate, label) {
+    const citation = candidate.citation;
+    const row = node("li");
+    row.append(label ?? document.createTextNode(relations[candidate.relation] + " · " +
+        citation.title + " · " + citation.edition + " · " + citation.quote));
+    if (candidate.reasons.length) row.append(node("small", "（" + candidate.reasons.map(reason => reasons[reason]).join("、") + "）"));
+    return row;
+}
+
+function previewView(run) {
+    const box = node("div");
+    box.append(node("h4", "预看 · " + verdicts[run.recommendation] + "（预看结果不能签署）"));
+    if (run.abstention) box.append(node("p", "当前候选中没有与声明范围和量纲同时匹配的证据。"));
+    const list = node("ul");
+    for (const candidate of run.candidates) list.append(candidateRow(candidate));
+    box.append(list);
+    for (const rejected of run.rejected) box.append(node("p", rejected.key + " · " + reasons[rejected.reason]));
+    return box;
+}
+
+function ambiguityPanel(claim) {
+    const panel = node("section");
+    panel.append(node("h4", "量纲歧义待澄清"));
+    panel.append(node("p", "声明中的百分比未注明口径，既可理解为百分点，也可理解为相对变化。" +
+        "澄清前可分别预看候选，但不能签署正式结论。"));
+    for (const item of claim.ambiguity.interpretations) {
+        const block = node("div");
+        block.append(node("p", "解释 " + item.key + " · " + unitLabel(item.scope.unit) +
+            " · 最低效应 " + item.scope.threshold));
+        const previewForm = node("form");
+        previewForm.append(node("button", "预看该解释的候选"));
+        onSubmit(previewForm, async () => update(await request(actionUrl(claim, "preview"), {
+            interpretation: item.key, pins: {}, revision: manuscript.revision
+        })));
+        block.append(previewForm);
+        const preview = claim.previews?.[item.key];
+        if (preview) block.append(previewView(preview));
+        panel.append(block);
+    }
+    const form = node("form");
+    const layout = node("div");
+    layout.className = "layout";
+    const choices = Object.fromEntries(claim.ambiguity.interpretations.map(
+        (item) => [item.key, item.key + " · " + unitLabel(item.scope.unit)]));
+    layout.append(field("interpretation", "采纳的解释", claim.ambiguity.interpretations[0].key, choices),
+                  field("reason", "澄清理由", ""));
+    form.append(layout, node("button", "确认解释并采用"));
+    onSubmit(form, async (data) => update(await request(actionUrl(claim, "clarify"), {
+        interpretation: data.get("interpretation"), reason: data.get("reason"),
+        revision: manuscript.revision
+    })));
+    panel.append(form);
+    return panel;
+}
+
+function clarificationHistory(claim) {
+    const box = node("div");
+    box.append(node("h4", "澄清记录"));
+    const list = node("ul");
+    for (const record of claim.clarifications) {
+        list.append(node("li", "采纳 " + unitLabel(record.scope.unit) + "（最低效应 " +
+            record.scope.threshold + "）· 理由：" + record.reason));
+    }
+    box.append(list);
+    return box;
+}
+
 function claimCard(claim) {
     const card = node("article");
     card.append(node("h3", claim.text), node("p", "文稿字符 [" + claim.start + ", " + claim.end + ")"),
                 scopeForm(claim));
+    if (claim.ambiguity) card.append(ambiguityPanel(claim));
     if (claim.scope) card.append(checkForm(claim));
     if (claim.run) card.append(reviewForm(claim));
+    if (claim.clarifications?.length) card.append(clarificationHistory(claim));
     if (claim.review_id) {
         const link = node("a", "下载人工审阅记录");
         link.href = "/api/reviews/" + claim.review_id + "/export";
